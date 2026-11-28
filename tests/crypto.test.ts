@@ -125,6 +125,51 @@ describe('Crypto Service', () => {
     expect(decrypted).toEqual(complexVault);
   });
 
+  it('should reject unsupported envelope version', async () => {
+    const envelope = await encryptVault(sampleVault, 'PasswordA');
+    const futureEnvelope = { ...envelope, version: 2 };
+    await expect(decryptVault(futureEnvelope, 'PasswordA')).rejects.toThrow('Unsupported envelope version: 2');
+
+    const invalidTypeEnvelope = { ...envelope, version: '1' as any };
+    await expect(decryptVault(invalidTypeEnvelope, 'PasswordA')).rejects.toThrow('Unsupported envelope version: 1');
+  });
+
+  it('should reject PBKDF2 iterations out of bounds', async () => {
+    const envelope = await encryptVault(sampleVault, 'PasswordA');
+
+    const tooFew = { ...envelope, kdf: { ...envelope.kdf, iterations: 9999 } };
+    await expect(decryptVault(tooFew, 'PasswordA')).rejects.toThrow(/Invalid PBKDF2 iterations/);
+
+    const tooMany = { ...envelope, kdf: { ...envelope.kdf, iterations: 2000001 } };
+    await expect(decryptVault(tooMany, 'PasswordA')).rejects.toThrow(/Invalid PBKDF2 iterations/);
+  });
+
+  it('should reject tagLength other than 128', async () => {
+    const envelope = await encryptVault(sampleVault, 'PasswordA');
+    const invalidTag = {
+      ...envelope,
+      encryption: { ...envelope.encryption, tagLength: 96 },
+    };
+    await expect(decryptVault(invalidTag, 'PasswordA')).rejects.toThrow(/Unsupported tagLength/);
+  });
+
+  it('should defensively guarantee array properties when decrypting incomplete vault data', async () => {
+    const incompleteVault = {
+      version: 1,
+      lastUpdated: new Date().toISOString(),
+    } as VaultData;
+
+    const envelope = await encryptVault(incompleteVault, 'PasswordA');
+    const decrypted = await decryptVault(envelope, 'PasswordA');
+
+    expect(decrypted.version).toBe(1);
+    expect(Array.isArray(decrypted.emails)).toBe(true);
+    expect(Array.isArray(decrypted.accounts)).toBe(true);
+    expect(Array.isArray(decrypted.creditCards)).toBe(true);
+    expect(Array.isArray(decrypted.bankAccounts)).toBe(true);
+    expect(Array.isArray(decrypted.secureNotes)).toBe(true);
+  });
+
   it('should create an empty vault with valid initial fields', () => {
     const empty = createEmptyVault();
     expect(empty.version).toBe(1);

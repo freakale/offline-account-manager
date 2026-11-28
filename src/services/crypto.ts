@@ -136,11 +136,28 @@ export async function decryptVault(envelope: EncryptedEnvelope, password: string
   if (envelope.format !== ENVELOPE_FORMAT) {
     throw new Error(`Unsupported envelope format: ${envelope.format}`);
   }
+  if (typeof envelope.version !== 'number' || envelope.version > ENVELOPE_VERSION) {
+    throw new Error(`Unsupported envelope version: ${envelope.version}`);
+  }
   if (!envelope.kdf || envelope.kdf.algorithm !== 'PBKDF2') {
     throw new Error('Unsupported or missing KDF configuration');
   }
+  if (
+    typeof envelope.kdf.iterations !== 'number' ||
+    envelope.kdf.iterations < 10000 ||
+    envelope.kdf.iterations > 2000000
+  ) {
+    throw new Error(
+      `Invalid PBKDF2 iterations: ${envelope.kdf.iterations}. Must be between 10,000 and 2,000,000.`
+    );
+  }
   if (!envelope.encryption || envelope.encryption.algorithm !== 'AES-GCM') {
     throw new Error('Unsupported or missing encryption configuration');
+  }
+  if (envelope.encryption.tagLength !== AES_TAG_LENGTH) {
+    throw new Error(
+      `Unsupported tagLength: ${envelope.encryption.tagLength}. Expected ${AES_TAG_LENGTH}.`
+    );
   }
   if (!envelope.ciphertext || typeof envelope.ciphertext !== 'string') {
     throw new Error('Missing ciphertext in envelope');
@@ -176,7 +193,7 @@ export async function decryptVault(envelope: EncryptedEnvelope, password: string
       {
         name: 'AES-GCM',
         iv: iv as unknown as BufferSource,
-        tagLength: envelope.encryption.tagLength || AES_TAG_LENGTH,
+        tagLength: AES_TAG_LENGTH,
       },
       aesKey,
       ciphertext as unknown as BufferSource
@@ -187,9 +204,22 @@ export async function decryptVault(envelope: EncryptedEnvelope, password: string
 
   try {
     const jsonStr = new TextDecoder().decode(decryptedBuffer);
-    const parsed = JSON.parse(jsonStr) as VaultData;
-    return parsed;
-  } catch {
+    const parsed = JSON.parse(jsonStr) as Partial<VaultData>;
+    const empty = createEmptyVault();
+    const normalized: VaultData = {
+      version: typeof parsed.version === 'number' ? parsed.version : empty.version,
+      lastUpdated: typeof parsed.lastUpdated === 'string' ? parsed.lastUpdated : empty.lastUpdated,
+      emails: Array.isArray(parsed.emails) ? parsed.emails : [],
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+      creditCards: Array.isArray(parsed.creditCards) ? parsed.creditCards : [],
+      bankAccounts: Array.isArray(parsed.bankAccounts) ? parsed.bankAccounts : [],
+      secureNotes: Array.isArray(parsed.secureNotes) ? parsed.secureNotes : [],
+    };
+    return normalized;
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message.startsWith('Unsupported') || err instanceof Error && err.message.startsWith('Invalid')) {
+      throw err;
+    }
     throw new Error('Failed to parse decrypted data as JSON');
   }
 }
