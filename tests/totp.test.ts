@@ -17,10 +17,12 @@ describe('TOTP Service', () => {
     const code = await generateTOTP(formattedSecret, 59 * 1000);
     expect(code).toBe('287082');
 
-    // RFC 4648 padded Base32 for 'foo' ('MZXW6===') should decode cleanly
+    // RFC 4648 padded Base32 for 'foo' ('MZXW6===') should decode cleanly to the same key as 'MZXW6'
     expect(isValidBase32('MZXW6===')).toBe(true);
     const paddedCode = await generateTOTP('MZXW6===', 59 * 1000);
+    const unpaddedCode = await generateTOTP('MZXW6', 59 * 1000);
     expect(paddedCode).toMatch(/^\d{6}$/);
+    expect(paddedCode).toBe(unpaddedCode);
   });
 
   it('rejects invalid base32 characters', () => {
@@ -28,6 +30,8 @@ describe('TOTP Service', () => {
     expect(isValidBase32('JBSWY3DPEHPK3PXP')).toBe(true);
     expect(isValidBase32('ABC0189')).toBe(false);
     expect(isValidBase32('AB=CD')).toBe(false);
+    expect(isValidBase32('A')).toBe(false);
+    expect(isValidBase32('A======')).toBe(false);
     expect(isValidBase32('')).toBe(false);
     expect(isValidBase32('   ')).toBe(false);
   });
@@ -95,5 +99,18 @@ describe('TOTP Service', () => {
     await expect(generateTOTP('INVALID!@#$')).rejects.toThrow(/invalid base32/i);
     await expect(generateTOTP('')).rejects.toThrow(/invalid base32/i);
     await expect(generateTOTP('A')).rejects.toThrow(/invalid base32/i);
+    await expect(generateTOTP('A======')).rejects.toThrow(/invalid base32/i);
+  });
+
+  it('guards against non-finite timestamp, period, and digits', async () => {
+    await expect(generateTOTP(rfcBase32Secret, Number.NaN)).rejects.toThrow(/invalid timestamp/i);
+    await expect(generateTOTP(rfcBase32Secret, Number.POSITIVE_INFINITY)).rejects.toThrow(/invalid timestamp/i);
+    expect(() => getRemainingSeconds(30, Number.NaN)).toThrow(/invalid timestamp/i);
+
+    // Non-finite period/digits fall back cleanly to defaults (30s, 6 digits)
+    expect(getRemainingSeconds(Number.NaN, 25000)).toBe(5);
+    expect(getRemainingSeconds(Number.POSITIVE_INFINITY, 25000)).toBe(5);
+    const code = await generateTOTP(rfcBase32Secret, 59 * 1000, Number.POSITIVE_INFINITY, Number.NaN);
+    expect(code).toBe('287082');
   });
 });

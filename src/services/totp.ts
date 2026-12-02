@@ -27,8 +27,7 @@ function cleanSecret(secret: string): string {
 export function isValidBase32(secret: string): boolean {
   if (typeof secret !== 'string') return false;
   const cleaned = cleanSecret(secret);
-  if (cleaned.length === 0) return false;
-  return /^[A-Z2-7]+={0,6}$/.test(cleaned);
+  return /^[A-Z2-7]{2,}={0,6}$/.test(cleaned);
 }
 
 /**
@@ -68,6 +67,18 @@ function base32ToUint8Array(secret: string): Uint8Array {
   return new Uint8Array(bytes);
 }
 
+function resolvePeriod(period: number): number {
+  return Number.isFinite(period) && period > 0 ? period : 30;
+}
+
+function resolveTimestamp(timestamp?: number): number {
+  if (timestamp === undefined) return Date.now();
+  if (!Number.isFinite(timestamp)) {
+    throw new Error('Invalid timestamp');
+  }
+  return timestamp;
+}
+
 /**
  * Calculates remaining seconds in the current TOTP period.
  *
@@ -76,8 +87,8 @@ function base32ToUint8Array(secret: string): Uint8Array {
  * @returns Seconds remaining until the next token rotation (1 to period)
  */
 export function getRemainingSeconds(period = 30, timestamp?: number): number {
-  const p = period > 0 ? period : 30;
-  const now = timestamp !== undefined ? timestamp : Date.now();
+  const p = resolvePeriod(period);
+  const now = resolveTimestamp(timestamp);
   const timeInSeconds = Math.floor(now / 1000);
   const elapsed = ((timeInSeconds % p) + p) % p;
   return p - elapsed;
@@ -99,10 +110,10 @@ export async function generateTOTP(
   digits = 6
 ): Promise<string> {
   const keyBytes = base32ToUint8Array(secret);
-  const p = period > 0 ? period : 30;
-  const d = digits > 0 ? digits : 6;
+  const p = resolvePeriod(period);
+  const d = Number.isFinite(digits) && digits > 0 ? Math.floor(digits) : 6;
 
-  const now = timestamp !== undefined ? timestamp : Date.now();
+  const now = resolveTimestamp(timestamp);
   const timeInSeconds = Math.floor(now / 1000);
   const counter = Math.floor(timeInSeconds / p);
 
