@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
@@ -73,7 +73,17 @@ export const UnlockScreen: React.FC = () => {
 
   // Recovery state (for corrupted IndexedDB)
   const [backupPassword, setBackupPassword] = useState('');
+  const [showBackupPassword, setShowBackupPassword] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+
+  const storageErrorRef = useRef<string | null>(storageError);
+  storageErrorRef.current = storageError;
+
+  useEffect(() => {
+    if (storageError) {
+      setError(null);
+    }
+  }, [storageError]);
 
   const strength = evaluatePasswordStrength(password);
 
@@ -90,7 +100,9 @@ export const UnlockScreen: React.FC = () => {
     try {
       const ok = await unlock(password);
       if (!ok) {
-        setError('マスターパスワードが正しくありません');
+        if (!storageErrorRef.current) {
+          setError('マスターパスワードが正しくありません');
+        }
       } else {
         setPassword('');
       }
@@ -219,6 +231,7 @@ export const UnlockScreen: React.FC = () => {
       setPendingImport(null);
       setPassword('');
       setConfirmPassword('');
+      setBackupPassword('');
     } catch {
       setError('保管庫の初期化に失敗しました');
     } finally {
@@ -233,7 +246,11 @@ export const UnlockScreen: React.FC = () => {
           e.preventDefault();
           setIsDragging(true);
         }}
-        onDragLeave={() => setIsDragging(false)}
+        onDragLeave={(e) => {
+          if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsDragging(false);
+          }
+        }}
         onDrop={handleDrop}
         className={`rounded-xl border-2 border-dashed p-4 text-center transition-colors ${
           isDragging
@@ -408,14 +425,25 @@ export const UnlockScreen: React.FC = () => {
                   >
                     バックアップのマスターパスワード
                   </label>
-                  <input
-                    id="backup-password"
-                    type="password"
-                    value={backupPassword}
-                    onChange={(e) => setBackupPassword(e.target.value)}
-                    placeholder="マスターパスワード"
-                    className="w-full min-h-[44px] rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2 text-base text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
+                  <div className="relative">
+                    <input
+                      id="backup-password"
+                      type={showBackupPassword ? 'text' : 'password'}
+                      value={backupPassword}
+                      onChange={(e) => setBackupPassword(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="マスターパスワード"
+                      className="w-full min-h-[44px] rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2 pr-11 text-base text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showBackupPassword ? 'パスワードを隠す' : 'パスワードを表示'}
+                      onClick={() => setShowBackupPassword((v) => !v)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-slate-200"
+                    >
+                      {showBackupPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <button
                   type="submit"

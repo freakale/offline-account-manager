@@ -9,13 +9,14 @@ import {
   BACKGROUND_GRACE_PERIOD_MS,
 } from '../src/context/VaultContext';
 import { UnlockScreen } from '../src/components/UnlockScreen';
-import { encryptVault, createEmptyVault } from '../src/services/crypto';
+import { encryptVault, decryptVault, createEmptyVault } from '../src/services/crypto';
 import {
   saveEncryptedVault,
   loadEncryptedVault,
   createSafetyBackup,
   loadSafetyBackup,
 } from '../src/services/storage';
+import { validateEncryptedEnvelope } from '../src/services/exportImport';
 import { VaultData } from '../src/types/vault';
 
 function VaultConsumer({
@@ -552,6 +553,253 @@ describe('VaultContext & UnlockScreen', () => {
       expect(screen.getByTestId('unlocked-view')).toBeInTheDocument();
     });
     expect(screen.getByTestId('emails-list')).toHaveTextContent('ui-import@example.com');
+  });
+
+  it('serializes concurrent updateVault and changeMasterPassword calls without stale overwrites', async () => {
+    let latestCtx!: ReturnType<typeof useVault>;
+    render(
+      <VaultProvider>
+        <VaultConsumer onContext={(ctx) => (latestCtx = ctx)} />
+      </VaultProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    await act(async () => {
+      await latestCtx.setupNewVault('pass-v1');
+    });
+
+    // Fire two concurrent updateVault calls followed by changeMasterPassword and a third updateVault
+    await act(async () => {
+      const p1 = latestCtx.updateVault((prev) => ({
+        ...prev,
+        emails: [...prev.emails, 'first@example.com'],
+      }));
+      const p2 = latestCtx.updateVault((prev) => ({
+        ...prev,
+        emails: [...prev.emails, 'second@example.com'],
+      }));
+      const p3 = latestCtx.changeMasterPassword('pass-v1', 'pass-v2');
+      const p4 = latestCtx.updateVault((prev) => ({
+        ...prev,
+        emails: [...prev.emails, 'third@example.com'],
+      }));
+
+      const [, , changed] = await Promise.all([p1, p2, p3, p4]);
+      expect(changed).toBe(true);
+    });
+
+    expect(latestCtx.vault?.emails).toEqual([
+      'first@example.com',
+      'second@example.com',
+      'third@example.com',
+    ]);
+
+    const stored = await loadEncryptedVault();
+    expect(stored).not.toBeNull();
+    const decrypted = await decryptVault(stored!, 'pass-v2');
+    expect(decrypted.emails).toEqual([
+      'first@example.com',
+      'second@example.com',
+      'third@example.com',
+    ]);
+  });
+
+  it('resetVault clears IndexedDB and prevents in-flight updateVault from re-populating storage', async () => {
+    let latestCtx!: ReturnType<typeof useVault>;
+    render(
+      <VaultProvider>
+        <VaultConsumer onContext={(ctx) => (latestCtx = ctx)} />
+      </VaultProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    await act(async () => {
+      await latestCtx.setupNewVault('reset-pass');
+    });
+
+    const backupEnvelope = await encryptVault(createEmptyVault(), 'reset-pass');
+    await createSafetyBackup(backupEnvelope);
+
+    await act(async () => {
+      // Queue an in-flight updateVault and immediately trigger resetVault
+      const updatePromise = latestCtx
+        .updateVault((prev) => ({
+          ...prev,
+          emails: ['should-not-persist@example.com'],
+        }))
+        .catch(() => {});
+      await latestCtx.resetVault();
+      await updatePromise;
+    });
+
+    expect(latestCtx.isLocked).toBe(true);
+    expect(latestCtx.hasVault).toBe(false);
+    expect(latestCtx.hasBackup).toBe(false);
+    expect(latestCtx.vault).toBeNull();
+    expect(await loadEncryptedVault()).toBeNull();
+    expect(await loadSafetyBackup()).toBeNull();
+  });
+
+  it('exportCurrentVault rejects when locked and downloads valid EncryptedEnvelope when unlocked', async () => {
+    let latestCtx!: ReturnType<typeof useVault>;
+    render(
+      <VaultProvider>
+        <VaultConsumer onContext={(ctx) => (latestCtx = ctx)} />
+      </VaultProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    await act(async () => {
+      await latestCtx.setupNewVault('export-pass');
+    });
+
+    await act(async () => {
+      await latestCtx.updateVault((prev) => ({
+        ...prev,
+        emails: ['exported@example.com'],
+      }));
+    });
+
+    // When locked, exportCurrentVault must reject
+    act(() => {
+      latestCtx.lock();
+    });
+    await expect(latestCtx.exportCurrentVault()).rejects.toThrow('Vault is locked');
+
+    // Unlock and verify exportCurrentVault produces a valid EncryptedEnvelope file
+    await act(async () => {
+      expect(await latestCtx.unlock('export-pass')).toBe(true);
+    });
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    let capturedBlob: Blob | null = null;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      capturedBlob = blob;
+      return 'blob:mock-export';
+    });
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      await act(async () => {
+        await latestCtx.exportCurrentVault('custom-export.json');
+      });
+
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(capturedBlob).not.toBeNull();
+
+      const blobText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(capturedBlob!);
+      });
+      const parsedEnvelope = validateEncryptedEnvelope(JSON.parse(blobText));
+      const decrypted = await decryptVault(parsedEnvelope, 'export-pass');
+      expect(decrypted.emails).toEqual(['exported@example.com']);
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('renders UnlockScreen corrupted-storage recovery view for safety backup restore and vault reset', async () => {
+    const backupVault = createEmptyVault();
+    backupVault.emails = ['recovered-ui@example.com'];
+    const backupEnvelope = await encryptVault(backupVault, 'recovery-ui-pass');
+    await createSafetyBackup(backupEnvelope);
+
+    const injectCorruptedPrimary = async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = globalThis.indexedDB.open('offline-account-manager-db', 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('vault')) {
+            req.result.createObjectStore('vault');
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('vault', 'readwrite');
+        tx.objectStore('vault').put({ corrupted: true }, 'primary');
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      });
+    };
+
+    await injectCorruptedPrimary();
+
+    // 1. Test restoring from safety backup via UnlockScreen recovery UI
+    const firstRender = render(
+      <VaultProvider>
+        <AppProbe />
+      </VaultProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('保管庫データの復旧')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('バックアップのマスターパスワード'), {
+      target: { value: 'wrong-recovery-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '安全バックアップから復元' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert')[0]).toHaveTextContent(/復号に失敗しました/);
+    });
+
+    fireEvent.change(screen.getByLabelText('バックアップのマスターパスワード'), {
+      target: { value: 'recovery-ui-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '安全バックアップから復元' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('unlocked-view')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('emails-list')).toHaveTextContent('recovered-ui@example.com');
+
+    firstRender.unmount();
+
+    // 2. Test resetting corrupted vault via UnlockScreen recovery UI
+    await injectCorruptedPrimary();
+
+    render(
+      <VaultProvider>
+        <AppProbe />
+      </VaultProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('保管庫データの復旧')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '破損した保管庫をリセットして新規作成' }));
+    fireEvent.click(screen.getByRole('button', { name: '完全に削除してリセット' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('初回セットアップ（新規保管庫の作成）')).toBeInTheDocument();
+    });
+    expect(await loadEncryptedVault()).toBeNull();
+    expect(await loadSafetyBackup()).toBeNull();
   });
 });
 

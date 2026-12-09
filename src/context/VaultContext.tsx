@@ -70,7 +70,17 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const masterPasswordRef = useRef<string | null>(null);
   const vaultRef = useRef<VaultData | null>(null);
   const lockGenerationRef = useRef<number>(0);
+  const vaultSessionGenRef = useRef<number>(0);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const enqueueWrite = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
+    const task = writeQueueRef.current.then(operation, operation);
+    writeQueueRef.current = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
+  }, []);
 
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -225,25 +235,43 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [isLocked, lock, clearTimers]);
 
-  const setupNewVault = useCallback(async (password: string): Promise<void> => {
-    if (!password) {
-      throw new Error('Master password is required');
-    }
+  const setupNewVault = useCallback(
+    (password: string): Promise<void> => {
+      if (!password) {
+        return Promise.reject(new Error('Master password is required'));
+      }
 
-    const emptyVault = createEmptyVault();
-    const envelope = await encryptVault(emptyVault, password);
-    await saveEncryptedVault(envelope);
+      return enqueueWrite(async () => {
+        vaultSessionGenRef.current += 1;
+        const opSessionGen = vaultSessionGenRef.current;
 
-    masterPasswordRef.current = password;
-    vaultRef.current = emptyVault;
-    setVault(emptyVault);
-    setHasVault(true);
-    setStorageError(null);
-    setIsLocked(false);
-  }, []);
+        const emptyVault = createEmptyVault();
+        const envelope = await encryptVault(emptyVault, password);
+
+        if (vaultSessionGenRef.current !== opSessionGen) {
+          return;
+        }
+
+        await saveEncryptedVault(envelope);
+
+        if (vaultSessionGenRef.current !== opSessionGen) {
+          return;
+        }
+
+        masterPasswordRef.current = password;
+        vaultRef.current = emptyVault;
+        setVault(emptyVault);
+        setHasVault(true);
+        setStorageError(null);
+        setIsLocked(false);
+      });
+    },
+    [enqueueWrite]
+  );
 
   const unlock = useCallback(async (password: string): Promise<boolean> => {
-    const startGen = lockGenerationRef.current;
+    const startLockGen = lockGenerationRef.current;
+    const startSessionGen = vaultSessionGenRef.current;
 
     let envelope: EncryptedEnvelope | null = null;
     try {
@@ -268,7 +296,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return false;
     }
 
-    if (lockGenerationRef.current !== startGen) {
+    if (
+      lockGenerationRef.current !== startLockGen ||
+      vaultSessionGenRef.current !== startSessionGen
+    ) {
       return false;
     }
 
@@ -287,14 +318,15 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return Promise.reject(new Error('Vault is locked'));
       }
 
-      const runUpdate = async () => {
+      return enqueueWrite(async () => {
         const currentPassword = masterPasswordRef.current;
         const currentVault = vaultRef.current;
         if (currentPassword === null || currentVault === null) {
           throw new Error('Vault is locked');
         }
 
-        const startGen = lockGenerationRef.current;
+        const startLockGen = lockGenerationRef.current;
+        const startSessionGen = vaultSessionGenRef.current;
         const nextVault = updater(currentVault);
         const updatedVault: VaultData = {
           ...nextVault,
@@ -302,137 +334,200 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
 
         const envelope = await encryptVault(updatedVault, currentPassword);
+
+        if (vaultSessionGenRef.current !== startSessionGen) {
+          return;
+        }
+
         await saveEncryptedVault(envelope);
 
-        if (lockGenerationRef.current === startGen) {
+        if (
+          lockGenerationRef.current === startLockGen &&
+          vaultSessionGenRef.current === startSessionGen
+        ) {
           vaultRef.current = updatedVault;
           setVault(updatedVault);
         }
-      };
-
-      const task = writeQueueRef.current.then(runUpdate, runUpdate);
-      writeQueueRef.current = task.catch(() => {});
-      return task;
+      });
     },
-    []
+    [enqueueWrite]
   );
 
   const importVault = useCallback(
-    async (envelope: EncryptedEnvelope, password: string): Promise<boolean> => {
-      let decrypted: VaultData;
-      try {
-        decrypted = await decryptVault(envelope, password);
-      } catch {
-        return false;
-      }
+    (envelope: EncryptedEnvelope, password: string): Promise<boolean> => {
+      return enqueueWrite(async () => {
+        let decrypted: VaultData;
+        try {
+          decrypted = await decryptVault(envelope, password);
+        } catch {
+          return false;
+        }
 
-      let currentEnvelope: EncryptedEnvelope | null = null;
-      try {
-        currentEnvelope = await loadEncryptedVault();
-      } catch {
-        currentEnvelope = null;
-      }
+        vaultSessionGenRef.current += 1;
+        const opSessionGen = vaultSessionGenRef.current;
 
-      if (currentEnvelope) {
-        await createSafetyBackup(currentEnvelope);
-        setHasBackup(true);
-      }
+        let currentEnvelope: EncryptedEnvelope | null = null;
+        try {
+          currentEnvelope = await loadEncryptedVault();
+        } catch {
+          currentEnvelope = null;
+        }
 
-      await saveEncryptedVault(envelope);
+        if (vaultSessionGenRef.current !== opSessionGen) {
+          return false;
+        }
 
-      masterPasswordRef.current = password;
-      vaultRef.current = decrypted;
-      setVault(decrypted);
-      setHasVault(true);
-      setStorageError(null);
-      setIsLocked(false);
-      return true;
-    },
-    []
-  );
-
-  const restoreFromSafetyBackup = useCallback(async (password: string): Promise<boolean> => {
-    let backup: EncryptedEnvelope | null = null;
-    try {
-      backup = await loadSafetyBackup();
-    } catch {
-      return false;
-    }
-
-    if (!backup) {
-      return false;
-    }
-
-    let decrypted: VaultData;
-    try {
-      decrypted = await decryptVault(backup, password);
-    } catch {
-      return false;
-    }
-
-    await saveEncryptedVault(backup);
-
-    masterPasswordRef.current = password;
-    vaultRef.current = decrypted;
-    setVault(decrypted);
-    setHasVault(true);
-    setStorageError(null);
-    setIsLocked(false);
-    return true;
-  }, []);
-
-  const changeMasterPassword = useCallback(
-    async (currentPassword: string, newPassword: string): Promise<boolean> => {
-      if (!newPassword) {
-        throw new Error('New master password is required');
-      }
-      const activePassword = masterPasswordRef.current;
-      const activeVault = vaultRef.current;
-      if (activePassword === null || activeVault === null) {
-        return false;
-      }
-      if (currentPassword !== activePassword) {
-        return false;
-      }
-
-      const startGen = lockGenerationRef.current;
-      try {
-        const currentEnvelope = await loadEncryptedVault();
         if (currentEnvelope) {
           await createSafetyBackup(currentEnvelope);
           setHasBackup(true);
         }
-      } catch {
-        // Proceed with re-encryption even if old envelope couldn't be read.
+
+        if (vaultSessionGenRef.current !== opSessionGen) {
+          return false;
+        }
+
+        await saveEncryptedVault(envelope);
+
+        if (vaultSessionGenRef.current !== opSessionGen) {
+          return false;
+        }
+
+        masterPasswordRef.current = password;
+        vaultRef.current = decrypted;
+        setVault(decrypted);
+        setHasVault(true);
+        setStorageError(null);
+        setIsLocked(false);
+        return true;
+      });
+    },
+    [enqueueWrite]
+  );
+
+  const restoreFromSafetyBackup = useCallback(
+    (password: string): Promise<boolean> => {
+      return enqueueWrite(async () => {
+        let backup: EncryptedEnvelope | null = null;
+        try {
+          backup = await loadSafetyBackup();
+        } catch {
+          return false;
+        }
+
+        if (!backup) {
+          return false;
+        }
+
+        let decrypted: VaultData;
+        try {
+          decrypted = await decryptVault(backup, password);
+        } catch {
+          return false;
+        }
+
+        vaultSessionGenRef.current += 1;
+        const opSessionGen = vaultSessionGenRef.current;
+
+        await saveEncryptedVault(backup);
+
+        if (vaultSessionGenRef.current !== opSessionGen) {
+          return false;
+        }
+
+        masterPasswordRef.current = password;
+        vaultRef.current = decrypted;
+        setVault(decrypted);
+        setHasVault(true);
+        setStorageError(null);
+        setIsLocked(false);
+        return true;
+      });
+    },
+    [enqueueWrite]
+  );
+
+  const changeMasterPassword = useCallback(
+    (currentPassword: string, newPassword: string): Promise<boolean> => {
+      if (!newPassword) {
+        return Promise.reject(new Error('New master password is required'));
       }
 
-      const updatedVault: VaultData = {
-        ...activeVault,
-        lastUpdated: new Date().toISOString(),
-      };
-      const newEnvelope = await encryptVault(updatedVault, newPassword);
-      await saveEncryptedVault(newEnvelope);
+      return enqueueWrite(async () => {
+        const activePassword = masterPasswordRef.current;
+        const activeVault = vaultRef.current;
+        if (activePassword === null || activeVault === null) {
+          return false;
+        }
+        if (currentPassword !== activePassword) {
+          return false;
+        }
 
-      if (lockGenerationRef.current === startGen) {
-        masterPasswordRef.current = newPassword;
-        vaultRef.current = updatedVault;
-        setVault(updatedVault);
+        const startLockGen = lockGenerationRef.current;
+        const startSessionGen = vaultSessionGenRef.current;
+
+        try {
+          const currentEnvelope = await loadEncryptedVault();
+          if (currentEnvelope && vaultSessionGenRef.current === startSessionGen) {
+            await createSafetyBackup(currentEnvelope);
+            setHasBackup(true);
+          }
+        } catch {
+          // Proceed with re-encryption even if old envelope couldn't be read.
+        }
+
+        if (vaultSessionGenRef.current !== startSessionGen) {
+          return false;
+        }
+
+        const updatedVault: VaultData = {
+          ...activeVault,
+          lastUpdated: new Date().toISOString(),
+        };
+        const newEnvelope = await encryptVault(updatedVault, newPassword);
+
+        if (vaultSessionGenRef.current !== startSessionGen) {
+          return false;
+        }
+
+        await saveEncryptedVault(newEnvelope);
+
+        if (
+          lockGenerationRef.current === startLockGen &&
+          vaultSessionGenRef.current === startSessionGen
+        ) {
+          masterPasswordRef.current = newPassword;
+          vaultRef.current = updatedVault;
+          setVault(updatedVault);
+        }
+        return true;
+      });
+    },
+    [enqueueWrite]
+  );
+
+  const exportCurrentVault = useCallback(
+    async (filename?: string): Promise<void> => {
+      if (masterPasswordRef.current === null || vaultRef.current === null) {
+        throw new Error('Vault is locked');
       }
-      return true;
+
+      await writeQueueRef.current;
+
+      if (masterPasswordRef.current === null || vaultRef.current === null) {
+        throw new Error('Vault is locked');
+      }
+
+      const envelope = await loadEncryptedVault();
+      if (!envelope) {
+        throw new Error('No encrypted vault found to export');
+      }
+      exportVaultToFile(envelope, filename);
     },
     []
   );
 
-  const exportCurrentVault = useCallback(async (filename?: string): Promise<void> => {
-    const envelope = await loadEncryptedVault();
-    if (!envelope) {
-      throw new Error('No encrypted vault found to export');
-    }
-    exportVaultToFile(envelope, filename);
-  }, []);
-
-  const resetVault = useCallback(async (): Promise<void> => {
-    await clearEncryptedVault();
+  const resetVault = useCallback((): Promise<void> => {
+    vaultSessionGenRef.current += 1;
     lockGenerationRef.current += 1;
     masterPasswordRef.current = null;
     vaultRef.current = null;
@@ -442,7 +537,11 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setHasBackup(false);
     setStorageError(null);
     setIsLocked(true);
-  }, [clearTimers]);
+
+    return enqueueWrite(async () => {
+      await clearEncryptedVault();
+    });
+  }, [clearTimers, enqueueWrite]);
 
   const value = useMemo<VaultContextValue>(
     () => ({
