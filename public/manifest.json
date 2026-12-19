@@ -1,0 +1,18 @@
+{
+  "name": "Account Vault - オフラインアカウント管理",
+  "short_name": "Account Vault",
+  "description": "完全オフライン・AES-256-GCM暗号化の個人用アカウント・パスキー・クレカ・銀行口座管理ツール",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
