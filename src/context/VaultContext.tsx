@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { EncryptedEnvelope, VaultData } from '../types/vault';
-import { createEmptyVault, decryptVault, encryptVault } from '../services/crypto';
+import { createEmptyVault, decryptVault, encryptVault, VaultCryptoError } from '../services/crypto';
 import {
   clearEncryptedVault,
   createSafetyBackup,
@@ -241,20 +241,32 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return Promise.reject(new Error('Master password is required'));
       }
 
+      const startLockGen = lockGenerationRef.current;
+      const startSessionGen = vaultSessionGenRef.current;
+
       return enqueueWrite(async () => {
+        if (vaultSessionGenRef.current !== startSessionGen) {
+          return;
+        }
         vaultSessionGenRef.current += 1;
         const opSessionGen = vaultSessionGenRef.current;
 
         const emptyVault = createEmptyVault();
         const envelope = await encryptVault(emptyVault, password);
 
-        if (vaultSessionGenRef.current !== opSessionGen) {
+        if (
+          vaultSessionGenRef.current !== opSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return;
         }
 
         await saveEncryptedVault(envelope);
 
-        if (vaultSessionGenRef.current !== opSessionGen) {
+        if (
+          vaultSessionGenRef.current !== opSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return;
         }
 
@@ -292,7 +304,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let decrypted: VaultData;
     try {
       decrypted = await decryptVault(envelope, password);
-    } catch {
+    } catch (err) {
+      if (err instanceof VaultCryptoError && err.code === 'INVALID_ENVELOPE') {
+        setStorageError(err.message);
+      }
       return false;
     }
 
@@ -355,11 +370,28 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const importVault = useCallback(
     (envelope: EncryptedEnvelope, password: string): Promise<boolean> => {
+      const startLockGen = lockGenerationRef.current;
+      const startSessionGen = vaultSessionGenRef.current;
+
       return enqueueWrite(async () => {
+        if (
+          vaultSessionGenRef.current !== startSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
+          return false;
+        }
+
         let decrypted: VaultData;
         try {
           decrypted = await decryptVault(envelope, password);
         } catch {
+          return false;
+        }
+
+        if (
+          vaultSessionGenRef.current !== startSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return false;
         }
 
@@ -373,7 +405,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           currentEnvelope = null;
         }
 
-        if (vaultSessionGenRef.current !== opSessionGen) {
+        if (
+          vaultSessionGenRef.current !== opSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return false;
         }
 
@@ -382,13 +417,19 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setHasBackup(true);
         }
 
-        if (vaultSessionGenRef.current !== opSessionGen) {
+        if (
+          vaultSessionGenRef.current !== opSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return false;
         }
 
         await saveEncryptedVault(envelope);
 
-        if (vaultSessionGenRef.current !== opSessionGen) {
+        if (
+          vaultSessionGenRef.current !== opSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return false;
         }
 
@@ -406,7 +447,17 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const restoreFromSafetyBackup = useCallback(
     (password: string): Promise<boolean> => {
+      const startLockGen = lockGenerationRef.current;
+      const startSessionGen = vaultSessionGenRef.current;
+
       return enqueueWrite(async () => {
+        if (
+          vaultSessionGenRef.current !== startSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
+          return false;
+        }
+
         let backup: EncryptedEnvelope | null = null;
         try {
           backup = await loadSafetyBackup();
@@ -425,12 +476,22 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return false;
         }
 
+        if (
+          vaultSessionGenRef.current !== startSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
+          return false;
+        }
+
         vaultSessionGenRef.current += 1;
         const opSessionGen = vaultSessionGenRef.current;
 
         await saveEncryptedVault(backup);
 
-        if (vaultSessionGenRef.current !== opSessionGen) {
+        if (
+          vaultSessionGenRef.current !== opSessionGen ||
+          lockGenerationRef.current !== startLockGen
+        ) {
           return false;
         }
 

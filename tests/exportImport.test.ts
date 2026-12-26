@@ -135,6 +135,36 @@ describe('Export/Import Service', () => {
       ).toThrow();
     });
 
+    it('rejects whitespace-only or invalid Base64 salt, iv, and ciphertext', () => {
+      expect(() =>
+        parseVaultFile(JSON.stringify({ ...validEnvelope, kdf: { ...validEnvelope.kdf, salt: '   ' } }))
+      ).toThrow();
+      expect(() =>
+        parseVaultFile(
+          JSON.stringify({ ...validEnvelope, kdf: { ...validEnvelope.kdf, salt: 'bad!base64!' } })
+        )
+      ).toThrow();
+      expect(() =>
+        parseVaultFile(
+          JSON.stringify({ ...validEnvelope, encryption: { ...validEnvelope.encryption, iv: '   ' } })
+        )
+      ).toThrow();
+      expect(() =>
+        parseVaultFile(
+          JSON.stringify({
+            ...validEnvelope,
+            encryption: { ...validEnvelope.encryption, iv: 'bad!iv!' },
+          })
+        )
+      ).toThrow();
+      expect(() =>
+        parseVaultFile(JSON.stringify({ ...validEnvelope, ciphertext: '   ' }))
+      ).toThrow();
+      expect(() =>
+        parseVaultFile(JSON.stringify({ ...validEnvelope, ciphertext: 'not*base64' }))
+      ).toThrow();
+    });
+
     it('round-trips with encryptVault and decryptVault', async () => {
       const vault = createEmptyVault();
       vault.emails.push('user@example.com');

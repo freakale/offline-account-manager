@@ -16,7 +16,7 @@ import {
   createSafetyBackup,
   loadSafetyBackup,
 } from '../src/services/storage';
-import { validateEncryptedEnvelope } from '../src/services/exportImport';
+import { validateEncryptedEnvelope, previewVaultImport } from '../src/services/exportImport';
 import { VaultData } from '../src/types/vault';
 
 function VaultConsumer({
@@ -800,6 +800,85 @@ describe('VaultContext & UnlockScreen', () => {
     });
     expect(await loadEncryptedVault()).toBeNull();
     expect(await loadSafetyBackup()).toBeNull();
+  });
+
+  it('prevents importVault from re-unlocking or overwriting if lock() is called mid-flight', async () => {
+    const existingVault = createEmptyVault();
+    existingVault.emails = ['existing@example.com'];
+    const existingEnvelope = await encryptVault(existingVault, 'existing-pass');
+    await saveEncryptedVault(existingEnvelope);
+
+    const incomingVault = createEmptyVault();
+    incomingVault.emails = ['incoming@example.com'];
+    const incomingEnvelope = await encryptVault(incomingVault, 'incoming-pass');
+
+    let latestCtx!: ReturnType<typeof useVault>;
+    render(
+      <VaultProvider>
+        <VaultConsumer onContext={(ctx) => (latestCtx = ctx)} />
+      </VaultProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false');
+    });
+
+    await act(async () => {
+      await latestCtx.unlock('existing-pass');
+    });
+    expect(latestCtx.isLocked).toBe(false);
+
+    let importPromise!: Promise<boolean>;
+    await act(async () => {
+      importPromise = latestCtx.importVault(incomingEnvelope, 'incoming-pass');
+      latestCtx.lock();
+      await importPromise;
+    });
+
+    expect(await importPromise).toBe(false);
+    expect(latestCtx.isLocked).toBe(true);
+    expect(latestCtx.vault).toBeNull();
+    expect(await loadEncryptedVault()).toEqual(existingEnvelope);
+  });
+
+  it('previewVaultImport returns counts/lastUpdated and distinguishes corrupted files from wrong password', async () => {
+    const v = createEmptyVault();
+    v.lastUpdated = '2026-12-10T12:00:00.000Z';
+    v.emails = ['a@example.com'];
+    v.accounts.push({
+      id: 'acc-1',
+      serviceName: 'GitHub',
+      category: '開発',
+      email: 'a@example.com',
+      authType: 'passkey',
+      updatedAt: '2026-12-10T12:00:00.000Z',
+    });
+    const envelope = await encryptVault(v, 'preview-pass');
+
+    const okRes = await previewVaultImport(envelope, 'preview-pass');
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.summary.lastUpdated).toBe('2026-12-10T12:00:00.000Z');
+      expect(okRes.summary.counts).toEqual({
+        accounts: 1,
+        creditCards: 0,
+        bankAccounts: 0,
+        emails: 1,
+        total: 2,
+      });
+    }
+
+    const badPassRes = await previewVaultImport(envelope, 'wrong-pass');
+    expect(badPassRes.ok).toBe(false);
+    if (!badPassRes.ok) {
+      expect(badPassRes.reason).toBe('invalid_password');
+    }
+
+    const corruptRes = await previewVaultImport({ ...envelope, ciphertext: 'bad!base64!' }, 'preview-pass');
+    expect(corruptRes.ok).toBe(false);
+    if (!corruptRes.ok) {
+      expect(corruptRes.reason).toBe('corrupted_file');
+    }
   });
 });
 

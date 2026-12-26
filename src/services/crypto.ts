@@ -1,11 +1,18 @@
 import { EncryptedEnvelope, VaultData } from '../types/vault';
+import {
+  AES_TAG_LENGTH,
+  ENVELOPE_FORMAT,
+  ENVELOPE_VERSION,
+  validateEncryptedEnvelope,
+  VaultCryptoError,
+  type VaultCryptoErrorCode,
+} from './envelope';
 
-const ENVELOPE_FORMAT = 'offline-account-manager-vault';
-const ENVELOPE_VERSION = 1;
+export { VaultCryptoError, type VaultCryptoErrorCode };
+
 const PBKDF2_ITERATIONS = 200000;
 const SALT_BYTE_LENGTH = 16;
 const IV_BYTE_LENGTH = 12;
-const AES_TAG_LENGTH = 128;
 
 function getCrypto(): Crypto {
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
@@ -14,7 +21,7 @@ function getCrypto(): Crypto {
   if (typeof window !== 'undefined' && window.crypto?.subtle) {
     return window.crypto;
   }
-  throw new Error('Web Crypto API is not available in this environment');
+  throw new VaultCryptoError('UNSUPPORTED_CRYPTO', 'Web Crypto API is not available in this environment');
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -130,38 +137,7 @@ export async function encryptVault(data: VaultData, password: string): Promise<E
 }
 
 export async function decryptVault(envelope: EncryptedEnvelope, password: string): Promise<VaultData> {
-  if (!envelope || typeof envelope !== 'object') {
-    throw new Error('Invalid envelope: payload must be an object');
-  }
-  if (envelope.format !== ENVELOPE_FORMAT) {
-    throw new Error(`Unsupported envelope format: ${envelope.format}`);
-  }
-  if (typeof envelope.version !== 'number' || envelope.version > ENVELOPE_VERSION) {
-    throw new Error(`Unsupported envelope version: ${envelope.version}`);
-  }
-  if (!envelope.kdf || envelope.kdf.algorithm !== 'PBKDF2') {
-    throw new Error('Unsupported or missing KDF configuration');
-  }
-  if (
-    typeof envelope.kdf.iterations !== 'number' ||
-    envelope.kdf.iterations < 10000 ||
-    envelope.kdf.iterations > 2000000
-  ) {
-    throw new Error(
-      `Invalid PBKDF2 iterations: ${envelope.kdf.iterations}. Must be between 10,000 and 2,000,000.`
-    );
-  }
-  if (!envelope.encryption || envelope.encryption.algorithm !== 'AES-GCM') {
-    throw new Error('Unsupported or missing encryption configuration');
-  }
-  if (envelope.encryption.tagLength !== AES_TAG_LENGTH) {
-    throw new Error(
-      `Unsupported tagLength: ${envelope.encryption.tagLength}. Expected ${AES_TAG_LENGTH}.`
-    );
-  }
-  if (!envelope.ciphertext || typeof envelope.ciphertext !== 'string') {
-    throw new Error('Missing ciphertext in envelope');
-  }
+  const validated = validateEncryptedEnvelope(envelope);
 
   const cryptoInstance = getCrypto();
   const encoder = new TextEncoder();
@@ -171,19 +147,19 @@ export async function decryptVault(envelope: EncryptedEnvelope, password: string
   let iv: Uint8Array;
   let ciphertext: Uint8Array;
   try {
-    salt = base64ToUint8Array(envelope.kdf.salt);
-    iv = base64ToUint8Array(envelope.encryption.iv);
-    ciphertext = base64ToUint8Array(envelope.ciphertext);
+    salt = base64ToUint8Array(validated.kdf.salt);
+    iv = base64ToUint8Array(validated.encryption.iv);
+    ciphertext = base64ToUint8Array(validated.ciphertext);
   } catch {
-    throw new Error('Invalid Base64 encoding in envelope');
+    throw new VaultCryptoError('INVALID_ENVELOPE', 'Invalid Base64 encoding in envelope');
   }
 
   const aesKey = await deriveAesKey(
     cryptoInstance,
     passwordBytes,
     salt,
-    envelope.kdf.iterations,
-    envelope.kdf.hash,
+    validated.kdf.iterations,
+    validated.kdf.hash,
     ['decrypt']
   );
 
@@ -199,27 +175,33 @@ export async function decryptVault(envelope: EncryptedEnvelope, password: string
       ciphertext as unknown as BufferSource
     );
   } catch {
-    throw new Error('Decryption failed: Invalid master password or corrupted data');
+    throw new VaultCryptoError(
+      'INVALID_PASSWORD_OR_CORRUPTED_DATA',
+      'Decryption failed: Invalid master password or corrupted data'
+    );
   }
 
+  let parsedRaw: unknown;
   try {
     const jsonStr = new TextDecoder().decode(decryptedBuffer);
-    const parsed = JSON.parse(jsonStr) as Partial<VaultData>;
-    const empty = createEmptyVault();
-    const normalized: VaultData = {
-      version: typeof parsed.version === 'number' ? parsed.version : empty.version,
-      lastUpdated: typeof parsed.lastUpdated === 'string' ? parsed.lastUpdated : empty.lastUpdated,
-      emails: Array.isArray(parsed.emails) ? parsed.emails : [],
-      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-      creditCards: Array.isArray(parsed.creditCards) ? parsed.creditCards : [],
-      bankAccounts: Array.isArray(parsed.bankAccounts) ? parsed.bankAccounts : [],
-      secureNotes: Array.isArray(parsed.secureNotes) ? parsed.secureNotes : [],
-    };
-    return normalized;
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message.startsWith('Unsupported') || err instanceof Error && err.message.startsWith('Invalid')) {
-      throw err;
-    }
-    throw new Error('Failed to parse decrypted data as JSON');
+    parsedRaw = JSON.parse(jsonStr);
+  } catch {
+    throw new VaultCryptoError('INVALID_ENVELOPE', 'Failed to parse decrypted data as JSON');
   }
+
+  if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+    throw new VaultCryptoError('INVALID_ENVELOPE', 'Decrypted payload is not a valid vault object');
+  }
+
+  const parsed = parsedRaw as Partial<VaultData>;
+  const empty = createEmptyVault();
+  return {
+    version: typeof parsed.version === 'number' ? parsed.version : empty.version,
+    lastUpdated: typeof parsed.lastUpdated === 'string' ? parsed.lastUpdated : empty.lastUpdated,
+    emails: Array.isArray(parsed.emails) ? parsed.emails : [],
+    accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+    creditCards: Array.isArray(parsed.creditCards) ? parsed.creditCards : [],
+    bankAccounts: Array.isArray(parsed.bankAccounts) ? parsed.bankAccounts : [],
+    secureNotes: Array.isArray(parsed.secureNotes) ? parsed.secureNotes : [],
+  };
 }

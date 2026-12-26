@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { encryptVault, decryptVault, createEmptyVault } from '../src/services/crypto';
+import { encryptVault, decryptVault, createEmptyVault, VaultCryptoError } from '../src/services/crypto';
 import { VaultData } from '../src/types/vault';
 
 describe('Crypto Service', () => {
@@ -179,5 +179,56 @@ describe('Crypto Service', () => {
     expect(empty.creditCards).toEqual([]);
     expect(empty.bankAccounts).toEqual([]);
     expect(empty.secureNotes).toEqual([]);
+  });
+
+  it('should reject unsupported kdf hash, non-integer iterations, and invalid or whitespace Base64 fields', async () => {
+    const envelope = await encryptVault(sampleVault, 'PasswordA');
+
+    await expect(
+      decryptVault({ ...envelope, kdf: { ...envelope.kdf, hash: 'SHA-1' as any } }, 'PasswordA')
+    ).rejects.toThrow(VaultCryptoError);
+
+    await expect(
+      decryptVault({ ...envelope, kdf: { ...envelope.kdf, iterations: Number.NaN } }, 'PasswordA')
+    ).rejects.toThrow(/Invalid PBKDF2 iterations/);
+
+    await expect(
+      decryptVault({ ...envelope, kdf: { ...envelope.kdf, iterations: 10000.5 } }, 'PasswordA')
+    ).rejects.toThrow(/Invalid PBKDF2 iterations/);
+
+    await expect(
+      decryptVault({ ...envelope, kdf: { ...envelope.kdf, salt: '   ' } }, 'PasswordA')
+    ).rejects.toThrow(VaultCryptoError);
+
+    await expect(
+      decryptVault({ ...envelope, encryption: { ...envelope.encryption, iv: 'not!base64!' } }, 'PasswordA')
+    ).rejects.toThrow(VaultCryptoError);
+
+    await expect(
+      decryptVault({ ...envelope, ciphertext: '!!!invalid!!!' }, 'PasswordA')
+    ).rejects.toThrow(VaultCryptoError);
+  });
+
+  it('should distinguish INVALID_ENVELOPE from INVALID_PASSWORD_OR_CORRUPTED_DATA and reject decrypted arrays', async () => {
+    const envelope = await encryptVault(sampleVault, 'PasswordA');
+
+    try {
+      await decryptVault(envelope, 'WrongPassword');
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(VaultCryptoError);
+      expect((err as VaultCryptoError).code).toBe('INVALID_PASSWORD_OR_CORRUPTED_DATA');
+    }
+
+    try {
+      await decryptVault({ ...envelope, ciphertext: 'not!base64!' }, 'PasswordA');
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(VaultCryptoError);
+      expect((err as VaultCryptoError).code).toBe('INVALID_ENVELOPE');
+    }
+
+    const arrayEnvelope = await encryptVault([] as unknown as VaultData, 'PasswordA');
+    await expect(decryptVault(arrayEnvelope, 'PasswordA')).rejects.toThrow(VaultCryptoError);
   });
 });

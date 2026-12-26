@@ -116,4 +116,38 @@ describe('IndexedDB Storage Service', () => {
     expect(decrypted.accounts[0].serviceName).toBe('GitHub');
     expect(decrypted.accounts[0].password).toBe('MySecretPassword!99');
   });
+
+  it('rejects invalid envelopes on save and corrupted stored data on load', async () => {
+    await expect(
+      saveEncryptedVault({ ...sampleEnvelope, ciphertext: '   ' })
+    ).rejects.toThrow();
+
+    // Inject corrupted data directly into IndexedDB
+    await new Promise<void>((resolve, reject) => {
+      const req = globalThis.indexedDB.open('offline-account-manager-db', 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('vault')) {
+          req.result.createObjectStore('vault');
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('vault', 'readwrite');
+        tx.objectStore('vault').put({ corrupted: true }, 'primary');
+        tx.objectStore('vault').put('not-an-envelope', 'vault_backup');
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    await expect(loadEncryptedVault()).rejects.toThrow();
+    await expect(loadSafetyBackup()).rejects.toThrow();
+  });
 });

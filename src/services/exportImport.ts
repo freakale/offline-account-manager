@@ -1,93 +1,78 @@
-import { EncryptedEnvelope } from '../types/vault';
+import { EncryptedEnvelope, VaultData } from '../types/vault';
+import { decryptVault } from './crypto';
+import { validateEncryptedEnvelope, VaultCryptoError } from './envelope';
 
-const ENVELOPE_FORMAT = 'offline-account-manager-vault';
-const ENVELOPE_VERSION = 1;
-const MIN_PBKDF2_ITERATIONS = 10000;
-const MAX_PBKDF2_ITERATIONS = 2000000;
-const AES_TAG_LENGTH = 128;
+export { validateEncryptedEnvelope };
+
+export interface VaultSummary {
+  lastUpdated: string;
+  counts: {
+    accounts: number;
+    creditCards: number;
+    bankAccounts: number;
+    emails: number;
+    total: number;
+  };
+}
+
+export type PreviewImportResult =
+  | { ok: true; summary: VaultSummary }
+  | { ok: false; reason: 'invalid_password' | 'corrupted_file'; error: string };
 
 /**
- * Validates and normalizes an unknown value into a clean EncryptedEnvelope,
- * stripping any unexpected properties so plaintext fields can never leak.
+ * Summarizes entry counts and lastUpdated timestamp of a decrypted vault.
  */
-export function validateEncryptedEnvelope(input: unknown): EncryptedEnvelope {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('Invalid vault file format');
+export function summarizeVault(vault: VaultData): VaultSummary {
+  const accounts = vault.accounts.length;
+  const creditCards = vault.creditCards.length;
+  const bankAccounts = vault.bankAccounts.length;
+  const emailSet = new Set<string>();
+  for (const e of vault.emails) {
+    const t = e.trim().toLowerCase();
+    if (t) emailSet.add(t);
   }
-
-  const obj = input as Record<string, unknown>;
-
-  if (obj.format !== ENVELOPE_FORMAT) {
-    throw new Error('Invalid vault file format');
+  for (const a of vault.accounts) {
+    const t = a.email.trim().toLowerCase();
+    if (t) emailSet.add(t);
   }
-
-  if (
-    typeof obj.version !== 'number' ||
-    !Number.isInteger(obj.version) ||
-    obj.version !== ENVELOPE_VERSION
-  ) {
-    throw new Error(`Unsupported vault file version: ${String(obj.version)}`);
-  }
-
-  if (!obj.kdf || typeof obj.kdf !== 'object' || Array.isArray(obj.kdf)) {
-    throw new Error('Invalid vault file: missing KDF configuration');
-  }
-
-  const kdf = obj.kdf as Record<string, unknown>;
-  if (kdf.algorithm !== 'PBKDF2' || kdf.hash !== 'SHA-256') {
-    throw new Error('Invalid vault file: unsupported KDF algorithm');
-  }
-
-  if (
-    typeof kdf.iterations !== 'number' ||
-    !Number.isInteger(kdf.iterations) ||
-    kdf.iterations < MIN_PBKDF2_ITERATIONS ||
-    kdf.iterations > MAX_PBKDF2_ITERATIONS
-  ) {
-    throw new Error('Invalid vault file: invalid KDF iterations');
-  }
-
-  if (typeof kdf.salt !== 'string' || kdf.salt.length === 0) {
-    throw new Error('Invalid vault file: missing KDF salt');
-  }
-
-  if (!obj.encryption || typeof obj.encryption !== 'object' || Array.isArray(obj.encryption)) {
-    throw new Error('Invalid vault file: missing encryption configuration');
-  }
-
-  const encryption = obj.encryption as Record<string, unknown>;
-  if (encryption.algorithm !== 'AES-GCM') {
-    throw new Error('Invalid vault file: unsupported encryption algorithm');
-  }
-
-  if (typeof encryption.iv !== 'string' || encryption.iv.length === 0) {
-    throw new Error('Invalid vault file: missing encryption IV');
-  }
-
-  if (encryption.tagLength !== AES_TAG_LENGTH) {
-    throw new Error('Invalid vault file: unsupported AES tagLength');
-  }
-
-  if (typeof obj.ciphertext !== 'string' || obj.ciphertext.length === 0) {
-    throw new Error('Invalid vault file: missing ciphertext');
-  }
-
+  const emails = emailSet.size;
   return {
-    format: ENVELOPE_FORMAT,
-    version: obj.version,
-    kdf: {
-      algorithm: 'PBKDF2',
-      hash: 'SHA-256',
-      iterations: kdf.iterations,
-      salt: kdf.salt,
+    lastUpdated: vault.lastUpdated,
+    counts: {
+      accounts,
+      creditCards,
+      bankAccounts,
+      emails,
+      total: accounts + creditCards + bankAccounts + emails,
     },
-    encryption: {
-      algorithm: 'AES-GCM',
-      iv: encryption.iv,
-      tagLength: AES_TAG_LENGTH,
-    },
-    ciphertext: obj.ciphertext,
   };
+}
+
+/**
+ * Decrypts an imported envelope purely in memory to inspect its summary and
+ * distinguish corrupted files from wrong master passwords before overwriting storage.
+ */
+export async function previewVaultImport(
+  envelope: EncryptedEnvelope,
+  password: string
+): Promise<PreviewImportResult> {
+  try {
+    const decrypted = await decryptVault(envelope, password);
+    return { ok: true, summary: summarizeVault(decrypted) };
+  } catch (err) {
+    if (err instanceof VaultCryptoError && err.code === 'INVALID_ENVELOPE') {
+      return {
+        ok: false,
+        reason: 'corrupted_file',
+        error: 'ファイルが破損しているか、形式が不正です',
+      };
+    }
+    return {
+      ok: false,
+      reason: 'invalid_password',
+      error: 'マスターパスワードが正しくありません',
+    };
+  }
 }
 
 /**
@@ -100,8 +85,9 @@ export function exportVaultToFile(envelope: EncryptedEnvelope, filename?: string
 
   const normalized = validateEncryptedEnvelope(envelope);
   const dateStamp = new Date().toISOString().slice(0, 10);
+  const trimmedFilename = filename?.trim() ?? '';
   const resolvedFilename =
-    filename && filename.trim().length > 0 ? filename : `vault-backup-${dateStamp}.json`;
+    trimmedFilename.length > 0 ? trimmedFilename : `vault-backup-${dateStamp}.json`;
 
   const jsonContent = JSON.stringify(normalized, null, 2);
   const blob = new Blob([jsonContent], { type: 'application/json' });
@@ -118,7 +104,11 @@ export function exportVaultToFile(envelope: EncryptedEnvelope, filename?: string
   } finally {
     document.body.removeChild(link);
     // Delay revocation slightly so iOS Safari and desktop browsers finish reading the Blob URL.
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    }, 1000);
   }
 }
 
@@ -127,14 +117,14 @@ export function exportVaultToFile(envelope: EncryptedEnvelope, filename?: string
  */
 export function parseVaultFile(fileContent: string): EncryptedEnvelope {
   if (typeof fileContent !== 'string' || fileContent.trim().length === 0) {
-    throw new Error('Invalid vault file: empty content');
+    throw new VaultCryptoError('INVALID_ENVELOPE', 'Invalid vault file: empty content');
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(fileContent);
   } catch {
-    throw new Error('Invalid vault file: malformed JSON');
+    throw new VaultCryptoError('INVALID_ENVELOPE', 'Invalid vault file: malformed JSON');
   }
 
   return validateEncryptedEnvelope(parsed);
