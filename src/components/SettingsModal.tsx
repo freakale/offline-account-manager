@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,12 +11,23 @@ import {
   X,
 } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
-import { parseVaultFile } from '../services/exportImport';
+import {
+  parseVaultFile,
+  previewVaultImport,
+  summarizeVault,
+  VaultSummary,
+} from '../services/exportImport';
 import { EncryptedEnvelope } from '../types/vault';
 
 export interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+}
+
+function formatDateDisplay(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  return new Date(ts).toLocaleString('ja-JP');
 }
 
 /**
@@ -41,6 +52,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     envelope: EncryptedEnvelope;
   } | null>(null);
   const [importPassword, setImportPassword] = useState('');
+  const [importPreview, setImportPreview] = useState<VaultSummary | null>(null);
 
   const [backupPassword, setBackupPassword] = useState('');
   const [showBackupRestore, setShowBackupRestore] = useState(false);
@@ -54,10 +66,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
+  const currentSummary = useMemo(
+    () => (vault ? summarizeVault(vault) : null),
+    [vault]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
     setPendingImport(null);
     setImportPassword('');
+    setImportPreview(null);
     setBackupPassword('');
     setShowBackupRestore(false);
     setCurrentPassword('');
@@ -98,14 +116,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
       const envelope = parseVaultFile(content);
       setPendingImport({ fileName: file.name, envelope });
       setImportPassword('');
+      setImportPreview(null);
     } catch (err) {
+      setPendingImport(null);
+      setImportPreview(null);
+      setImportPassword('');
       setErrorMessage(
         err instanceof Error ? `ファイル形式エラー: ${err.message}` : '有効な暗号化ファイルではありません'
       );
     }
   };
 
-  const handleConfirmImport = async (e: React.FormEvent) => {
+  const handlePreviewImport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingImport) return;
     if (!importPassword) {
@@ -117,11 +139,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setStatusMessage(null);
     setIsBusy(true);
     try {
+      const res = await previewVaultImport(pendingImport.envelope, importPassword);
+      if (!res.ok) {
+        setImportPreview(null);
+        setErrorMessage(res.error);
+      } else {
+        setImportPreview(res.summary);
+      }
+    } catch (err) {
+      setImportPreview(null);
+      setErrorMessage(err instanceof Error ? err.message : 'ファイルの確認に失敗しました');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport || !importPreview || !importPassword) return;
+
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsBusy(true);
+    try {
       const ok = await importVault(pendingImport.envelope, importPassword);
       if (!ok) {
-        setErrorMessage('マスターパスワードが正しくないためインポートできませんでした');
+        setErrorMessage('インポートを完了できませんでした（ロックまたは状態変化が発生しました）');
       } else {
         setPendingImport(null);
+        setImportPreview(null);
         setImportPassword('');
         setStatusMessage('暗号化ファイルをインポートしました（インポート前のデータは安全バックアップに退避されています）');
       }
@@ -205,6 +250,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     }
   };
 
+  const isEmptyIncoming = Boolean(importPreview && importPreview.counts.total === 0);
+  const isOlderIncoming = Boolean(
+    importPreview &&
+      currentSummary &&
+      Date.parse(importPreview.lastUpdated) < Date.parse(currentSummary.lastUpdated)
+  );
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4"
@@ -224,9 +276,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           </div>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
             aria-label="閉じる"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors disabled:opacity-50"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -283,6 +336,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               </button>
               <input
                 ref={fileInputRef}
+                data-testid="settings-import-file-input"
                 type="file"
                 accept=".enc,.json,application/json"
                 onChange={(e) => void handleFileChange(e)}
@@ -290,16 +344,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               />
             </div>
 
-            {pendingImport && (
+            {pendingImport && !importPreview && (
               <form
-                onSubmit={(e) => void handleConfirmImport(e)}
+                onSubmit={(e) => void handlePreviewImport(e)}
                 className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3.5 space-y-3"
               >
                 <p className="text-xs text-slate-200">
-                  「<span className="font-mono font-semibold">{pendingImport.fileName}</span>」で現在の金庫を上書きします。現在のデータは安全バックアップに自動退避されます。
+                  「<span className="font-mono font-semibold">{pendingImport.fileName}</span>」の内容を確認します。パスワードを入力してください。
                 </p>
                 <input
                   type="password"
+                  autoComplete="current-password"
                   value={importPassword}
                   onChange={(e) => setImportPassword(e.target.value)}
                   placeholder="インポートファイルのマスターパスワード"
@@ -308,7 +363,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setPendingImport(null)}
+                    onClick={() => {
+                      setPendingImport(null);
+                      setImportPassword('');
+                      setErrorMessage(null);
+                    }}
                     className="min-h-[40px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
                   >
                     キャンセル
@@ -318,10 +377,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     disabled={isBusy}
                     className="min-h-[40px] px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white disabled:opacity-50"
                   >
-                    復号して上書きインポート
+                    {isBusy ? '確認中...' : '内容を確認'}
                   </button>
                 </div>
               </form>
+            )}
+
+            {pendingImport && importPreview && currentSummary && (
+              <div className="rounded-xl border border-indigo-500/40 bg-slate-950/80 p-4 space-y-3">
+                <h4 className="text-xs font-bold text-indigo-300">
+                  インポート前後の比較（{pendingImport.fileName}）
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1">
+                    <span className="font-semibold text-slate-300 block">現在の保管庫</span>
+                    <span className="text-[11px] text-slate-400 block">
+                      更新: {formatDateDisplay(currentSummary.lastUpdated)}
+                    </span>
+                    <span className="text-slate-200 block">
+                      アカウント {currentSummary.counts.accounts} / カード {currentSummary.counts.creditCards} / 銀行 {currentSummary.counts.bankAccounts} / メール {currentSummary.counts.emails}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-2.5 space-y-1">
+                    <span className="font-semibold text-indigo-200 block">インポート予定</span>
+                    <span className="text-[11px] text-indigo-300/80 block">
+                      更新: {formatDateDisplay(importPreview.lastUpdated)}
+                    </span>
+                    <span className="text-indigo-100 block">
+                      アカウント {importPreview.counts.accounts} / カード {importPreview.counts.creditCards} / 銀行 {importPreview.counts.bankAccounts} / メール {importPreview.counts.emails}
+                    </span>
+                  </div>
+                </div>
+
+                {isEmptyIncoming && currentSummary.counts.total > 0 && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" aria-hidden="true" />
+                    <span>
+                      警告: インポートするファイルは空（0件）です。上書きすると現在のデータ（合計 {currentSummary.counts.total}件）が置き換わります（直前データは安全バックアップに退避されます）。
+                    </span>
+                  </div>
+                )}
+
+                {!isEmptyIncoming && isOlderIncoming && (
+                  <div className="flex items-start gap-2 rounded-lg bg-amber-500/15 border border-amber-500/40 px-3 py-2 text-xs text-amber-200">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
+                    <span>
+                      注意: インポートファイルの更新日時が現在の保管庫より古くなっています。
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setPendingImport(null);
+                      setImportPreview(null);
+                      setImportPassword('');
+                    }}
+                    className="min-h-[40px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleConfirmImport()}
+                    className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold text-white disabled:opacity-50 ${
+                      isEmptyIncoming && currentSummary.counts.total > 0
+                        ? 'bg-rose-600 hover:bg-rose-500'
+                        : 'bg-indigo-600 hover:bg-indigo-500'
+                    }`}
+                  >
+                    {isBusy ? 'インポート中...' : 'この内容で上書きインポート'}
+                  </button>
+                </div>
+              </div>
             )}
 
             {hasBackup && (
@@ -345,6 +481,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     </p>
                     <input
                       type="password"
+                      autoComplete="current-password"
                       value={backupPassword}
                       onChange={(e) => setBackupPassword(e.target.value)}
                       placeholder="安全バックアップのマスターパスワード"
@@ -353,7 +490,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowBackupRestore(false)}
+                        onClick={() => {
+                          setShowBackupRestore(false);
+                          setBackupPassword('');
+                          setErrorMessage(null);
+                        }}
                         className="min-h-[40px] px-3 rounded-lg bg-slate-800 text-xs text-slate-200"
                       >
                         戻る
@@ -389,6 +530,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <input
                   id="settings-current-pw"
                   type="password"
+                  autoComplete="current-password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-base text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -401,6 +543,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <input
                   id="settings-new-pw"
                   type="password"
+                  autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="8文字以上"
@@ -414,6 +557,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <input
                   id="settings-confirm-pw"
                   type="password"
+                  autoComplete="new-password"
                   value={confirmNewPassword}
                   onChange={(e) => setConfirmNewPassword(e.target.value)}
                   className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-base text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"

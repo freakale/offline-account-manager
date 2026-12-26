@@ -7,6 +7,7 @@ import { CreditCardList } from './components/CreditCardList';
 import { BankAccountList } from './components/BankAccountList';
 import { EmailPoolList } from './components/EmailPoolList';
 import { SettingsModal } from './components/SettingsModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   ActiveTab,
   filterAccounts,
@@ -69,13 +70,25 @@ const VaultWorkspace: React.FC = () => {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6">
         {activeTab === 'accounts' && (
-          <AccountList accounts={filteredAccounts} searchQuery={searchQuery} />
+          <AccountList
+            accounts={filteredAccounts}
+            searchQuery={searchQuery}
+            totalCount={accounts.length}
+          />
         )}
         {activeTab === 'cards' && (
-          <CreditCardList creditCards={filteredCards} searchQuery={searchQuery} />
+          <CreditCardList
+            creditCards={filteredCards}
+            searchQuery={searchQuery}
+            totalCount={creditCards.length}
+          />
         )}
         {activeTab === 'banks' && (
-          <BankAccountList bankAccounts={filteredBanks} searchQuery={searchQuery} />
+          <BankAccountList
+            bankAccounts={filteredBanks}
+            searchQuery={searchQuery}
+            totalCount={bankAccounts.length}
+          />
         )}
         {activeTab === 'emails' && <EmailPoolList searchQuery={searchQuery} />}
       </main>
@@ -87,8 +100,10 @@ const VaultWorkspace: React.FC = () => {
 
 export default function App() {
   return (
-    <VaultProvider>
-      <VaultWorkspace />
-    </VaultProvider>
+    <ErrorBoundary>
+      <VaultProvider>
+        <VaultWorkspace />
+      </VaultProvider>
+    </ErrorBoundary>
   );
 }

@@ -547,6 +547,11 @@ describe('VaultContext & UnlockScreen', () => {
     fireEvent.change(screen.getByLabelText(/インポートファイルのパスワード/), {
       target: { value: 'import-ui-pass' },
     });
+    fireEvent.click(screen.getByRole('button', { name: '内容を確認' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /インポートして復元/ })).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole('button', { name: /インポートして復元/ }));
 
     await waitFor(() => {

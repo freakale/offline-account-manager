@@ -22,6 +22,7 @@ import { buildBankAccountReverseMap, maskAccountNumber } from '../utils/reverseL
 export interface BankAccountListProps {
   bankAccounts?: BankAccountEntry[];
   searchQuery?: string;
+  totalCount?: number;
 }
 
 const ACCOUNT_TYPE_LABELS: Record<BankAccountEntry['accountType'], string> = {
@@ -306,6 +307,7 @@ const BankAccountItem: React.FC<BankAccountItemProps> = ({
 export const BankAccountList: React.FC<BankAccountListProps> = ({
   bankAccounts,
   searchQuery,
+  totalCount,
 }) => {
   const { vault, updateVault } = useVault();
   const [localSearch, setLocalSearch] = useState('');
@@ -316,12 +318,13 @@ export const BankAccountList: React.FC<BankAccountListProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const baseBanks = bankAccounts ?? vault?.bankAccounts ?? [];
+  const effectiveTotalCount = totalCount ?? baseBanks.length;
   const accounts = vault?.accounts ?? [];
   const reverseMap = useMemo(() => buildBankAccountReverseMap(accounts), [accounts]);
-  const effectiveSearch = (searchQuery ?? localSearch).trim().toLowerCase();
+  const effectiveLocalSearch = searchQuery === undefined ? localSearch.trim().toLowerCase() : '';
 
   const filteredBanks = useMemo(() => {
-    if (!effectiveSearch) return baseBanks;
+    if (!effectiveLocalSearch) return baseBanks;
     return baseBanks.filter((bank) => {
       const linkedNames = (reverseMap.get(bank.id) ?? [])
         .map((a) => `${a.serviceName} ${a.email}`)
@@ -337,9 +340,9 @@ export const BankAccountList: React.FC<BankAccountListProps> = ({
       ]
         .join(' ')
         .toLowerCase();
-      return haystack.includes(effectiveSearch);
+      return haystack.includes(effectiveLocalSearch);
     });
-  }, [baseBanks, effectiveSearch, reverseMap]);
+  }, [baseBanks, effectiveLocalSearch, reverseMap]);
 
   const handleConfirmDelete = async () => {
     if (!deletingBank) return;
@@ -370,7 +373,7 @@ export const BankAccountList: React.FC<BankAccountListProps> = ({
         <div>
           <h2 className="text-lg font-bold text-slate-100">銀行口座</h2>
           <p className="text-xs text-slate-400">
-            全 {baseBanks.length} 口座 • 引き落とし先サービスを自動で逆引き表示します
+            全 {effectiveTotalCount} 口座 • 引き落とし先サービスを自動で逆引き表示します
           </p>
         </div>
 
@@ -387,7 +390,7 @@ export const BankAccountList: React.FC<BankAccountListProps> = ({
         </button>
       </div>
 
-      {searchQuery === undefined && baseBanks.length > 0 && (
+      {searchQuery === undefined && effectiveTotalCount > 0 && (
         <div className="relative">
           <Search
             className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -403,7 +406,7 @@ export const BankAccountList: React.FC<BankAccountListProps> = ({
         </div>
       )}
 
-      {baseBanks.length === 0 ? (
+      {effectiveTotalCount === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 sm:p-12 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
             <Landmark className="w-6 h-6 text-emerald-400" aria-hidden="true" />

@@ -16,11 +16,13 @@ type PasskeyFilter = 'all' | 'enabled' | 'disabled';
 export interface AccountListProps {
   accounts?: AccountEntry[];
   searchQuery?: string;
+  totalCount?: number;
 }
 
 export const AccountList: React.FC<AccountListProps> = ({
   accounts,
   searchQuery,
+  totalCount,
 }) => {
   const { vault, updateVault } = useVault();
 
@@ -35,7 +37,8 @@ export const AccountList: React.FC<AccountListProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const baseAccounts = accounts ?? vault?.accounts ?? [];
-  const effectiveSearch = (searchQuery ?? localSearch).trim().toLowerCase();
+  const effectiveTotalCount = totalCount ?? baseAccounts.length;
+  const effectiveLocalSearch = searchQuery === undefined ? localSearch.trim().toLowerCase() : '';
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -57,7 +60,7 @@ export const AccountList: React.FC<AccountListProps> = ({
       if (passkeyFilter === 'enabled' && !hasPasskey) return false;
       if (passkeyFilter === 'disabled' && hasPasskey) return false;
 
-      if (effectiveSearch) {
+      if (effectiveLocalSearch) {
         const haystack = [
           acc.serviceName,
           acc.category,
@@ -71,14 +74,14 @@ export const AccountList: React.FC<AccountListProps> = ({
         ]
           .join(' ')
           .toLowerCase();
-        if (!haystack.includes(effectiveSearch)) {
+        if (!haystack.includes(effectiveLocalSearch)) {
           return false;
         }
       }
 
       return true;
     });
-  }, [baseAccounts, selectedCategory, passkeyFilter, effectiveSearch]);
+  }, [baseAccounts, selectedCategory, passkeyFilter, effectiveLocalSearch]);
 
   const handleOpenAdd = () => {
     setEditingAccount(null);
@@ -129,8 +132,8 @@ export const AccountList: React.FC<AccountListProps> = ({
               アカウント管理
             </h2>
             <p className="text-xs text-slate-400">
-              登録数: {baseAccounts.length}件
-              {filteredAccounts.length !== baseAccounts.length &&
+              登録数: {effectiveTotalCount}件
+              {filteredAccounts.length !== effectiveTotalCount &&
                 `（表示中: ${filteredAccounts.length}件）`}
             </p>
           </div>
@@ -147,7 +150,7 @@ export const AccountList: React.FC<AccountListProps> = ({
       </div>
 
       {/* Search & Filter Controls */}
-      {baseAccounts.length > 0 && (
+      {effectiveTotalCount > 0 && (
         <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5 sm:p-4">
           {searchQuery === undefined && (
             <div className="relative">
@@ -234,7 +237,7 @@ export const AccountList: React.FC<AccountListProps> = ({
       )}
 
       {/* Account Grid / Empty States */}
-      {baseAccounts.length === 0 ? (
+      {effectiveTotalCount === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/50 p-8 sm:p-12 text-center space-y-3">
           <KeyRound className="w-10 h-10 mx-auto text-slate-600" aria-hidden="true" />
           <div className="space-y-1">

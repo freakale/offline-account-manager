@@ -12,7 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useVault } from '../context/VaultContext';
-import { parseVaultFile } from '../services/exportImport';
+import { parseVaultFile, previewVaultImport, VaultSummary } from '../services/exportImport';
 import { EncryptedEnvelope } from '../types/vault';
 
 interface PasswordStrength {
@@ -67,6 +67,7 @@ export const UnlockScreen: React.FC = () => {
     fileName: string;
   } | null>(null);
   const [importPassword, setImportPassword] = useState('');
+  const [importPreview, setImportPreview] = useState<VaultSummary | null>(null);
   const [showImportPassword, setShowImportPassword] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -146,8 +147,11 @@ export const UnlockScreen: React.FC = () => {
       const envelope = parseVaultFile(text);
       setPendingImport({ envelope, fileName: file.name });
       setImportPassword('');
+      setImportPreview(null);
     } catch (err) {
       setPendingImport(null);
+      setImportPreview(null);
+      setImportPassword('');
       setError(
         err instanceof Error
           ? `ファイルの読み込みに失敗しました: ${err.message}`
@@ -167,13 +171,14 @@ export const UnlockScreen: React.FC = () => {
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
+    if (isSubmitting) return;
     const file = e.dataTransfer.files?.[0];
     if (file) {
       await processSelectedFile(file);
     }
   };
 
-  const handleImportSubmit = async (e: React.FormEvent) => {
+  const handleImportPreview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingImport) return;
     setError(null);
@@ -185,11 +190,33 @@ export const UnlockScreen: React.FC = () => {
 
     setIsSubmitting(true);
     try {
+      const res = await previewVaultImport(pendingImport.envelope, importPassword);
+      if (!res.ok) {
+        setImportPreview(null);
+        setError(res.error);
+      } else {
+        setImportPreview(res.summary);
+      }
+    } catch {
+      setImportPreview(null);
+      setError('ファイルの確認中にエラーが発生しました');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport || !importPreview) return;
+    setError(null);
+
+    setIsSubmitting(true);
+    try {
       const ok = await importVault(pendingImport.envelope, importPassword);
       if (!ok) {
-        setError('パスワードが正しくないか、ファイルを復号できませんでした');
+        setError('インポートを完了できませんでした');
       } else {
         setPendingImport(null);
+        setImportPreview(null);
         setImportPassword('');
       }
     } catch {
@@ -333,8 +360,8 @@ export const UnlockScreen: React.FC = () => {
         )}
 
         {/* File Import Password Confirmation View */}
-        {pendingImport ? (
-          <form onSubmit={handleImportSubmit} className="space-y-4">
+        {pendingImport && !importPreview ? (
+          <form onSubmit={handleImportPreview} className="space-y-4">
             <div className="rounded-xl bg-slate-950 border border-slate-800 p-3.5 text-sm">
               <div className="flex items-center gap-2 text-indigo-300 font-medium mb-1">
                 <FileKey2 className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -382,13 +409,14 @@ export const UnlockScreen: React.FC = () => {
                 disabled={isSubmitting}
                 className="flex-1 min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm px-4 py-2.5 transition-colors disabled:opacity-50"
               >
-                {isSubmitting ? '復号中...' : 'インポートして復元'}
+                {isSubmitting ? '復号中...' : '内容を確認'}
               </button>
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => {
                   setPendingImport(null);
+                  setImportPreview(null);
                   setImportPassword('');
                   setError(null);
                 }}
@@ -398,6 +426,50 @@ export const UnlockScreen: React.FC = () => {
               </button>
             </div>
           </form>
+        ) : pendingImport && importPreview ? (
+          <div className="space-y-4">
+            <div className="rounded-xl bg-slate-950 border border-indigo-500/40 p-4 space-y-2 text-xs">
+              <div className="flex items-center gap-2 text-indigo-300 font-semibold">
+                <FileKey2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{pendingImport.fileName}</span>
+              </div>
+              <p className="text-slate-400">
+                更新日時: {new Date(importPreview.lastUpdated).toLocaleString('ja-JP')}
+              </p>
+              <p className="text-slate-200">
+                アカウント {importPreview.counts.accounts}件 / カード {importPreview.counts.creditCards}枚 / 銀行 {importPreview.counts.bankAccounts}口座 / メール {importPreview.counts.emails}件
+              </p>
+              {hasVault && importPreview.counts.total === 0 && (
+                <p className="text-rose-300 font-medium pt-1">
+                  警告: このファイルは空（0件）です。端末内の既存保管庫を上書きします（既存データは安全バックアップへ退避されます）。
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => void handleConfirmImport()}
+                className="flex-1 min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm px-4 py-2.5 transition-colors disabled:opacity-50"
+              >
+                {isSubmitting ? '復元中...' : 'インポートして復元'}
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setPendingImport(null);
+                  setImportPreview(null);
+                  setImportPassword('');
+                  setError(null);
+                }}
+                className="min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-sm px-4 py-2.5 transition-colors"
+              >
+                キャンセル
+              </button>
+            </div>
+          </div>
         ) : storageError ? (
           /* Corrupted Storage Recovery View */
           <div className="space-y-4">

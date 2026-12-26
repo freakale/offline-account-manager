@@ -25,6 +25,7 @@ import {
 export interface CreditCardListProps {
   creditCards?: CreditCardEntry[];
   searchQuery?: string;
+  totalCount?: number;
 }
 
 interface CreditCardItemProps {
@@ -241,6 +242,7 @@ const CreditCardItem: React.FC<CreditCardItemProps> = ({
 export const CreditCardList: React.FC<CreditCardListProps> = ({
   creditCards,
   searchQuery,
+  totalCount,
 }) => {
   const { vault, updateVault } = useVault();
   const [localSearch, setLocalSearch] = useState('');
@@ -251,12 +253,13 @@ export const CreditCardList: React.FC<CreditCardListProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const baseCards = creditCards ?? vault?.creditCards ?? [];
+  const effectiveTotalCount = totalCount ?? baseCards.length;
   const accounts = vault?.accounts ?? [];
   const reverseMap = useMemo(() => buildCreditCardReverseMap(accounts), [accounts]);
-  const effectiveSearch = (searchQuery ?? localSearch).trim().toLowerCase();
+  const effectiveLocalSearch = searchQuery === undefined ? localSearch.trim().toLowerCase() : '';
 
   const filteredCards = useMemo(() => {
-    if (!effectiveSearch) return baseCards;
+    if (!effectiveLocalSearch) return baseCards;
     return baseCards.filter((card) => {
       const linkedNames = (reverseMap.get(card.id) ?? [])
         .map((a) => `${a.serviceName} ${a.email}`)
@@ -264,15 +267,15 @@ export const CreditCardList: React.FC<CreditCardListProps> = ({
       const haystack = [
         card.label,
         card.cardholder,
-        card.cardNumber.slice(-4),
+        card.cardNumber.replace(/\s+/g, '').slice(-4),
         card.notes ?? '',
         linkedNames,
       ]
         .join(' ')
         .toLowerCase();
-      return haystack.includes(effectiveSearch);
+      return haystack.includes(effectiveLocalSearch);
     });
-  }, [baseCards, effectiveSearch, reverseMap]);
+  }, [baseCards, effectiveLocalSearch, reverseMap]);
 
   const handleConfirmDelete = async () => {
     if (!deletingCard) return;
@@ -304,7 +307,7 @@ export const CreditCardList: React.FC<CreditCardListProps> = ({
         <div>
           <h2 className="text-lg font-bold text-slate-100">クレジットカード</h2>
           <p className="text-xs text-slate-400">
-            全 {baseCards.length} 枚 • どのサイトに登録中か自動で逆引き表示します
+            全 {effectiveTotalCount} 枚 • どのサイトに登録中か自動で逆引き表示します
           </p>
         </div>
 
@@ -322,7 +325,7 @@ export const CreditCardList: React.FC<CreditCardListProps> = ({
       </div>
 
       {/* Local Search (hidden when controlled by global search) */}
-      {searchQuery === undefined && baseCards.length > 0 && (
+      {searchQuery === undefined && effectiveTotalCount > 0 && (
         <div className="relative">
           <Search
             className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -339,7 +342,7 @@ export const CreditCardList: React.FC<CreditCardListProps> = ({
       )}
 
       {/* List / Empty states */}
-      {baseCards.length === 0 ? (
+      {effectiveTotalCount === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 sm:p-12 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
             <CreditCard className="w-6 h-6 text-amber-400" aria-hidden="true" />
