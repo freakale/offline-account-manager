@@ -117,8 +117,8 @@ export async function generateTOTP(
   const timeInSeconds = Math.floor(now / 1000);
   const counter = Math.floor(timeInSeconds / p);
 
-  const counterBuffer = new ArrayBuffer(8);
-  const view = new DataView(counterBuffer);
+  const counterBytes = new Uint8Array(8);
+  const view = new DataView(counterBytes.buffer);
   view.setBigUint64(0, BigInt.asUintN(64, BigInt(counter)), false);
 
   const cryptoInstance = getCrypto();
@@ -133,7 +133,11 @@ export async function generateTOTP(
     ['sign']
   );
 
-  const signature = await cryptoInstance.subtle.sign('HMAC', key, counterBuffer);
+  const signature = await cryptoInstance.subtle.sign(
+    'HMAC',
+    key,
+    counterBytes as unknown as BufferSource
+  );
   const hmac = new Uint8Array(signature);
 
   // RFC 4226 Dynamic Truncation
